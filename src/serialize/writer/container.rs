@@ -28,7 +28,7 @@ use crate::ffi::{
     BorrowedPyRef, Py_DECREF, Py_REFCNT, PyBoolRef, PyDateRef, PyDateTimeRef, PyDictIterator,
     PyDictRef, PyErr_Clear, PyFloatRef, PyFragmentRef, PyIntRef, PyListIterator, PyListRef,
     PyObject_GetAttr, PyObject_Type, PyStrRef, PyStrSubclassRef, PyTimeRef, PyTupleIterator,
-    PyTupleRef, PyTypeRef, PyUuidRef, PyVectorcall_NARGS,
+    PyTupleRef, PyTypeRef, PyUuidRef, PyVectorcall_NARGS, with_critical_section,
 };
 
 // A bulk estimate; each value reserves its own output before writing.
@@ -151,6 +151,11 @@ where
             cold_path!();
             return Err(SerializeError::RecursionLimit);
         }
+        with_critical_section(ob.as_ptr(), || self.serialize_list_locked(ob))
+    }
+
+    #[inline(always)]
+    fn serialize_list_locked(&mut self, ob: PyListRef) -> Result<(), SerializeError> {
         if ob.len() == 0 {
             self.writer.reserve_minimum()?;
             self.writer.put_slice(b"[]");
@@ -189,6 +194,11 @@ where
             cold_path!();
             return Err(SerializeError::RecursionLimit);
         }
+        with_critical_section(dict.as_ptr(), || self.serialize_map_locked(dict))
+    }
+
+    #[inline(always)]
+    fn serialize_map_locked(&mut self, dict: PyDictRef) -> Result<(), SerializeError> {
         if dict.len() == 0 {
             self.writer.reserve_minimum()?;
             self.writer.put_slice(b"{}");
@@ -259,10 +269,10 @@ where
     fn serialize_dict_nonstr(&mut self, dict: PyDictRef) -> Result<(), SerializeError> {
         let opts = self.state.opts() & NOT_PASSTHROUGH;
 
-        let map_iter = PyDictIterator::from_dict(dict).fuse();
+        let mut map_iter = PyDictIterator::from_dict(dict).keep_items().fuse();
         let mut items: Vec<(String, *mut crate::ffi::PyObject)> =
             Vec::with_capacity(map_iter.len());
-        for (key, value) in map_iter {
+        for (key, value) in map_iter.by_ref() {
             if let Ok(ob) = PyStrRef::from_ptr(key.as_ptr()) {
                 match ob.as_str() {
                     Some(uni) => {
@@ -300,9 +310,9 @@ where
 
     #[inline(never)]
     fn serialize_dict_sorted(&mut self, dict: PyDictRef) -> Result<(), SerializeError> {
-        let map_iter = PyDictIterator::from_dict(dict).fuse();
+        let mut map_iter = PyDictIterator::from_dict(dict).keep_items().fuse();
         let mut items: Vec<(&str, *mut crate::ffi::PyObject)> = Vec::with_capacity(map_iter.len());
-        for (key, value) in map_iter {
+        for (key, value) in map_iter.by_ref() {
             // key
             match PyStrRef::from_ptr(key.as_ptr())
                 .map_err(|_| {
@@ -353,8 +363,9 @@ where
             self.recursion -= 1;
             res
         } else {
-            let res =
-                self.serialize_dataclass_inner_fast(unsafe { PyDictRef::from_ptr_unchecked(dict) });
+            let res = with_critical_section(dict, || {
+                self.serialize_dataclass_inner_fast(unsafe { PyDictRef::from_ptr_unchecked(dict) })
+            });
             unsafe {
                 Py_DECREF(dict);
             }
@@ -416,13 +427,23 @@ where
         &mut self,
         ptr: *mut pyo3_ffi::PyObject,
     ) -> Result<(), SerializeError> {
-        let fields =
-            unsafe { PyDictRef::from_ptr_unchecked(PyObject_GetAttr(ptr, DATACLASS_FIELDS_STR)) };
+        let fields = unsafe { PyObject_GetAttr(ptr, DATACLASS_FIELDS_STR) };
+        let res = with_critical_section(fields, || {
+            self.serialize_dataclass_fields(ptr, unsafe { PyDictRef::from_ptr_unchecked(fields) })
+        });
         unsafe {
-            Py_DECREF(fields.as_ptr());
+            Py_DECREF(fields);
         }
+        res
+    }
 
-        let map_iter = PyDictIterator::from_dict(fields).fuse();
+    #[inline(never)]
+    fn serialize_dataclass_fields(
+        &mut self,
+        ptr: *mut pyo3_ffi::PyObject,
+        fields: PyDictRef,
+    ) -> Result<(), SerializeError> {
+        let mut map_iter = PyDictIterator::from_dict(fields).keep_items().fuse();
         if map_iter.len() == 0 {
             cold_path!();
             self.writer.put_slice(b"{}");
@@ -432,7 +453,7 @@ where
         F::map_open(&mut self.writer)?;
 
         let mut repeating = false;
-        for (attr, field) in map_iter {
+        for (attr, field) in map_iter.by_ref() {
             let field_type = unsafe { PyObject_GetAttr(field.as_ptr(), FIELD_TYPE_STR) };
             unsafe {
                 Py_DECREF(field_type);

@@ -211,7 +211,10 @@ impl PyStrRef {
             } else if (*op.cast::<PyASCIIObject>()).state & STATE_COMPACT_ASCII == 0 {
                 cold_path!();
                 to_str_via_ffi(op)
-            } else if (*op.cast::<PyCompactUnicodeObject>()).utf8_length != 0 {
+            } else if cfg!(not(Py_GIL_DISABLED))
+                // Free-threaded builds fill the UTF-8 cache under the str's lock.
+                && (*op.cast::<PyCompactUnicodeObject>()).utf8_length != 0
+            {
                 let ptr = ((*op.cast::<PyCompactUnicodeObject>()).utf8).cast::<u8>();
                 let len =
                     crate::util::isize_to_usize((*op.cast::<PyCompactUnicodeObject>()).utf8_length);
@@ -226,6 +229,19 @@ impl PyStrRef {
     #[cfg(not(feature = "inline_str"))]
     pub fn as_str(&self) -> Option<&'static str> {
         to_str_via_ffi(self.as_ptr())
+    }
+
+    /// Whether `as_str()` reads the str's own ASCII data without calling CPython.
+    #[cfg(Py_GIL_DISABLED)]
+    #[inline(always)]
+    pub fn is_compact_ascii(&self) -> bool {
+        #[cfg(feature = "inline_str")]
+        unsafe {
+            (*self.as_ptr().cast::<PyASCIIObject>()).state & STATE_COMPACT_ASCII
+                == STATE_COMPACT_ASCII
+        }
+        #[cfg(not(feature = "inline_str"))]
+        false
     }
 }
 

@@ -7,6 +7,8 @@ pub(crate) struct PyListIterator {
     ob: PyListRef,
     idx: usize,
     len: usize,
+    #[cfg(Py_GIL_DISABLED)]
+    held: crate::ffi::HeldRefs,
 }
 
 impl PyListIterator {
@@ -17,6 +19,8 @@ impl PyListIterator {
             ob: ob,
             idx: 0,
             len: len,
+            #[cfg(Py_GIL_DISABLED)]
+            held: crate::ffi::HeldRefs::default(),
         }
     }
 
@@ -31,11 +35,20 @@ impl Iterator for PyListIterator {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        if self.idx == self.len() {
+        // Free-threaded: the list may change while its critical section is
+        // suspended, so read its length again for every item.
+        #[cfg(Py_GIL_DISABLED)]
+        {
+            self.held.release();
+            self.len = self.len.min(self.ob.len());
+        }
+        if self.idx >= self.len() {
             return None;
         }
         let value = self.ob.get(self.idx);
         self.idx += 1;
+        #[cfg(Py_GIL_DISABLED)]
+        self.held.hold(value);
         Some(BorrowedPyRef::from_ptr(value))
     }
 
@@ -52,5 +65,5 @@ impl ExactSizeIterator for PyListIterator {
 
 impl core::iter::FusedIterator for PyListIterator {}
 
-#[cfg(feature = "trusted_len")]
+#[cfg(all(feature = "trusted_len", not(Py_GIL_DISABLED)))]
 unsafe impl core::iter::TrustedLen for PyListIterator {}
