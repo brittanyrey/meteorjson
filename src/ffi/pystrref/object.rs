@@ -119,6 +119,11 @@ impl PyStrRef {
     #[cfg(CPython)]
     #[inline(always)]
     pub fn from_str_with_hash(buf: &str) -> Self {
+        if buf.is_empty() {
+            // The shared empty str is hashed once at module init; writing its
+            // hash here would race with other threads parsing `""` keys.
+            return Self::empty();
+        }
         let mut obj = PyStrRef::from_str(buf);
         obj.set_hash();
         obj
