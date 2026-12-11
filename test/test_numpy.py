@@ -86,6 +86,10 @@ class TestNumpy:
         assert result.endswith(b"\n") == bool(append_newline)
 
     @pytest.mark.skipif(sys.platform != "linux", reason="requires Linux RLIMIT_AS")
+    @pytest.mark.skipif(
+        not getattr(sys, "_is_gil_enabled", lambda: True)(),
+        reason="free-threaded mimalloc pre-reserves its arena, so RLIMIT_AS cannot fail it",
+    )
     def test_numpy_array_float64_allocation_error(self):
         # Limit a child process so allocation failure cannot kill the test runner.
         code = textwrap.dedent(
