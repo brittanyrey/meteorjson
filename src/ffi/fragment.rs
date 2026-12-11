@@ -9,38 +9,10 @@ use crate::ffi::{
 use core::ffi::{c_char, c_void};
 use core::ptr::null_mut;
 
-#[cfg(Py_GIL_DISABLED)]
-use core::sync::atomic::{AtomicIsize, AtomicU32};
-
-#[cfg(Py_GIL_DISABLED)]
-macro_rules! pymutex_new {
-    () => {
-        unsafe { core::mem::zeroed() }
-    };
-}
-
 #[repr(C)]
 pub(crate) struct Fragment {
-    #[cfg(Py_GIL_DISABLED)]
-    pub ob_tid: usize,
-    #[cfg(all(Py_GIL_DISABLED, Py_3_14))]
-    pub ob_flags: u16,
-    #[cfg(all(Py_GIL_DISABLED, not(Py_3_14)))]
-    pub _padding: u16,
-    #[cfg(Py_GIL_DISABLED)]
-    pub ob_mutex: pyo3_ffi::PyMutex,
-    #[cfg(Py_GIL_DISABLED)]
-    pub ob_gc_bits: u8,
-    #[cfg(Py_GIL_DISABLED)]
-    pub ob_ref_local: AtomicU32,
-    #[cfg(Py_GIL_DISABLED)]
-    pub ob_ref_shared: AtomicIsize,
-    #[cfg(not(Py_GIL_DISABLED))]
-    pub ob_refcnt: pyo3_ffi::Py_ssize_t,
-    #[cfg(PyPy)]
-    pub ob_pypy_link: pyo3_ffi::Py_ssize_t,
-    pub ob_type: *mut pyo3_ffi::PyTypeObject,
-    pub contents: *mut pyo3_ffi::PyObject,
+    ob_base: PyObject,
+    pub contents: *mut PyObject,
 }
 
 #[cold]
@@ -60,7 +32,7 @@ fn raise_args_exception() {
 #[cold]
 #[cfg_attr(feature = "optimize", optimize(size))]
 pub(crate) unsafe extern "C" fn meteorjson_fragment_tp_new(
-    _subtype: *mut PyTypeObject,
+    subtype: *mut PyTypeObject,
     args: *mut PyObject,
     kwds: *mut PyObject,
 ) -> *mut PyObject {
@@ -70,31 +42,15 @@ pub(crate) unsafe extern "C" fn meteorjson_fragment_tp_new(
             raise_args_exception();
             null_mut()
         } else {
-            let contents = argsob.get(0);
-            Py_INCREF(contents);
-            let obj = Box::new(Fragment {
-                #[cfg(Py_GIL_DISABLED)]
-                ob_tid: 0,
-                #[cfg(all(Py_GIL_DISABLED, Py_3_14))]
-                ob_flags: 0,
-                #[cfg(all(Py_GIL_DISABLED, not(Py_3_14)))]
-                _padding: 0,
-                #[cfg(Py_GIL_DISABLED)]
-                ob_mutex: pymutex_new!(),
-                #[cfg(Py_GIL_DISABLED)]
-                ob_gc_bits: 0,
-                #[cfg(Py_GIL_DISABLED)]
-                ob_ref_local: AtomicU32::new(0),
-                #[cfg(Py_GIL_DISABLED)]
-                ob_ref_shared: AtomicIsize::new(0),
-                #[cfg(not(Py_GIL_DISABLED))]
-                ob_refcnt: 1,
-                #[cfg(PyPy)]
-                ob_pypy_link: 0,
-                ob_type: crate::typeref::FRAGMENT_TYPE,
-                contents: contents,
-            });
-            Box::into_raw(obj).cast::<PyObject>()
+            // CPython initializes the header, including the free-threaded
+            // reference count fields, and holds a reference to the heap type.
+            let obj = pyo3_ffi::PyType_GenericAlloc(subtype, 0);
+            if !obj.is_null() {
+                let contents = argsob.get(0);
+                Py_INCREF(contents);
+                (*obj.cast::<Fragment>()).contents = contents;
+            }
+            obj
         }
     }
 }
@@ -104,8 +60,10 @@ pub(crate) unsafe extern "C" fn meteorjson_fragment_tp_new(
 #[cfg_attr(feature = "optimize", optimize(size))]
 pub(crate) unsafe extern "C" fn meteorjson_fragment_dealloc(object: *mut PyObject) {
     unsafe {
+        let ob_type = crate::ffi::PyObject_Type(object);
         Py_DECREF((*object.cast::<Fragment>()).contents);
-        crate::ffi::PyMem_Free(object.cast::<core::ffi::c_void>());
+        pyo3_ffi::PyObject_Free(object.cast::<c_void>());
+        Py_DECREF(ob_type.cast::<PyObject>());
     }
 }
 

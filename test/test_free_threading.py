@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
+import sys
 import threading
 import time
 
@@ -45,6 +46,10 @@ def _text(i):
 
 
 class TestFreeThreading:
+    def test_fragment_refcount(self):
+        fragment, other = meteorjson.Fragment(b"1"), object()
+        assert sys.getrefcount(fragment) == sys.getrefcount(other)
+
     def test_dumps_list_mutated_concurrently(self):
         shared = [_text(i) for i in range(64)]
 
