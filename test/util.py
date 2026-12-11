@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: MPL-2.0
 # Copyright ijl (2018-2026)
 
+import functools
 import lzma
 import os
 import sys
 import sysconfig
 from pathlib import Path
-from typing import Any
 
 IS_FREETHREADING = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
 
@@ -36,10 +36,6 @@ import meteorjson
 
 data_dir = os.path.join(os.path.dirname(__file__), "../data")
 
-STR_CACHE: dict[str, str] = {}
-
-OBJ_CACHE: dict[str, Any] = {}
-
 
 def read_fixture_bytes(filename, subdir=None):
     if subdir is None:
@@ -53,16 +49,16 @@ def read_fixture_bytes(filename, subdir=None):
     return contents
 
 
+# Cached with functools.cache rather than a check-then-set dict so tests can
+# read fixtures from parallel threads on free-threaded builds.
+@functools.cache
 def read_fixture_str(filename, subdir=None):
-    if filename not in STR_CACHE:
-        STR_CACHE[filename] = read_fixture_bytes(filename, subdir).decode("utf-8")
-    return STR_CACHE[filename]
+    return read_fixture_bytes(filename, subdir).decode("utf-8")
 
 
+@functools.cache
 def read_fixture_obj(filename):
-    if filename not in OBJ_CACHE:
-        OBJ_CACHE[filename] = meteorjson.loads(read_fixture_str(filename))
-    return OBJ_CACHE[filename]
+    return meteorjson.loads(read_fixture_str(filename))
 
 
 needs_data = pytest.mark.skipif(
