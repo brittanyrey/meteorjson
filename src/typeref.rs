@@ -134,6 +134,7 @@ fn _init_typerefs_impl() -> bool {
         TRUE = Py_True();
         FALSE = Py_False();
         EMPTY_UNICODE = PyUnicode_New(0, 255);
+        pyo3_ffi::PyObject_Hash(EMPTY_UNICODE);
 
         STR_TYPE = &raw mut PyUnicode_Type;
         BYTES_TYPE = &raw mut PyBytes_Type;
