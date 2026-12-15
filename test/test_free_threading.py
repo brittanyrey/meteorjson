@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
+import json
 import sys
 import threading
 import time
@@ -103,3 +104,21 @@ class TestFreeThreading:
     def test_default_clears_dict(self):
         d = {"a": object(), **{str(i): _text(i) for i in range(100)}}
         assert meteorjson.dumps(d, default=lambda _: d.clear()) == b'{"a":null}'
+
+    @pytest.mark.skipif(not IS_FREETHREADING, reason="GIL builds borrow items")
+    @pytest.mark.parametrize(
+        "option", [meteorjson.OPT_SORT_KEYS, meteorjson.OPT_NON_STR_KEYS]
+    )
+    def test_default_clears_collected_dict(self, option):
+        # These paths collect every item before writing any; "!" is first.
+        def build():
+            return {"!": None, **{f"k{i}": [_text(i)] for i in range(100)}}
+
+        sort = option == meteorjson.OPT_SORT_KEYS
+        expected = json.dumps(
+            build(), sort_keys=sort, ensure_ascii=False, separators=(",", ":")
+        )
+        d = build()
+        d["!"] = object()
+        out = meteorjson.dumps(d, option=option, default=lambda _: d.clear())
+        assert out == expected.encode()

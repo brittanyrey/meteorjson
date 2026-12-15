@@ -30,6 +30,14 @@ impl PyDictIterator {
         }
     }
 
+    /// Free-threaded: holds every key and value until the iterator is dropped.
+    #[allow(unused_mut)]
+    pub fn keep_items(mut self) -> Self {
+        #[cfg(Py_GIL_DISABLED)]
+        self.held.keep_all();
+        self
+    }
+
     pub fn len(&self) -> usize {
         self.len
     }

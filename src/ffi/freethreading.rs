@@ -29,14 +29,20 @@ pub(crate) fn with_critical_section<R>(ob: *mut PyObject, f: impl FnOnce() -> R)
 #[derive(Default)]
 pub(crate) struct HeldRefs {
     refs: Vec<*mut PyObject>,
+    keep: bool,
 }
 
 #[cfg(Py_GIL_DISABLED)]
 impl HeldRefs {
+    /// Holds every item until drop, for callers that collect items first.
+    pub fn keep_all(&mut self) {
+        self.keep = true;
+    }
+
     /// Holds `ob` unless it is a leaf; returns whether it was held.
     #[inline(always)]
     pub fn hold(&mut self, ob: *mut PyObject) -> bool {
-        let held = !is_lock_free_leaf(ob);
+        let held = self.keep || !is_lock_free_leaf(ob);
         if held {
             self.push(ob);
         }
@@ -59,9 +65,15 @@ impl HeldRefs {
         self.refs.push(ob);
     }
 
-    /// Releases the previous item.
+    /// Releases the previous item unless every item is kept.
     #[inline(always)]
     pub fn release(&mut self) {
+        if !self.keep {
+            self.release_all();
+        }
+    }
+
+    fn release_all(&mut self) {
         for ob in self.refs.drain(..) {
             unsafe { crate::ffi::Py_DECREF(ob) };
         }
@@ -71,7 +83,7 @@ impl HeldRefs {
 #[cfg(Py_GIL_DISABLED)]
 impl Drop for HeldRefs {
     fn drop(&mut self) {
-        self.release();
+        self.release_all();
     }
 }
 
