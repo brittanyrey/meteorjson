@@ -150,3 +150,27 @@ class TestFreeThreading:
         dataclasses.dataclass(Point)
         assert Point().x == 1
         assert meteorjson.dumps(Point()) == b'{"x":1}'
+
+    def test_sorted_keys_owned_by_another_thread(self):
+        # Built at runtime so the leaves are mortal and owned by this thread.
+        leaves = (
+            int("9223372036854775813"),
+            _text(0),
+            float("1.25"),
+            -(2 ** int("40")),
+        )
+        value = {f"k{c}": leaf for c, leaf in zip("badc", leaves, strict=True)}
+        results = []
+        for option in (meteorjson.OPT_SORT_KEYS, meteorjson.OPT_NON_STR_KEYS):
+            thread = threading.Thread(
+                target=lambda o=option: results.append(
+                    meteorjson.dumps(value, option=o)
+                )
+            )
+            thread.start()
+            thread.join()
+        compact = {"ensure_ascii": False, "separators": (",", ":")}
+        assert results == [
+            json.dumps(value, sort_keys=True, **compact).encode(),
+            json.dumps(value, **compact).encode(),
+        ]

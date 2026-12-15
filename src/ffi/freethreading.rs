@@ -33,6 +33,7 @@ pub(crate) struct HeldRefs {
     item_len: usize,
     kept: Vec<*mut PyObject>,
     keep: bool,
+    thread_id: usize,
 }
 
 #[cfg(Py_GIL_DISABLED)]
@@ -43,6 +44,7 @@ impl Default for HeldRefs {
             item_len: 0,
             kept: Vec::new(),
             keep: false,
+            thread_id: 0,
         }
     }
 }
@@ -50,8 +52,11 @@ impl Default for HeldRefs {
 #[cfg(Py_GIL_DISABLED)]
 impl HeldRefs {
     /// Holds every item until drop, for callers that collect items first.
+    /// Leaves owned by another thread are replaced by private copies, so
+    /// threads serializing the same leaves do not contend on their counts.
     pub fn keep_all(&mut self) {
         self.keep = true;
+        self.thread_id = current_thread_id();
     }
 
     /// Holds `ob` unless it is a leaf; returns whether it was held.
@@ -64,14 +69,46 @@ impl HeldRefs {
         held
     }
 
-    /// Holds a dict entry. A held key can suspend the section before its
-    /// value is used, so then the value is held too.
+    /// Hold a dict entry, returning the key and value to use. Writing a key
+    /// that is not a leaf can suspend the section before its value is used,
+    /// so then hold the value as well.
     #[inline(always)]
-    pub fn hold_pair(&mut self, key: *mut PyObject, value: *mut PyObject) {
+    pub fn hold_pair(
+        &mut self,
+        key: *mut PyObject,
+        value: *mut PyObject,
+    ) -> (*mut PyObject, *mut PyObject) {
+        if self.keep {
+            return (self.keep_ref(key), self.keep_ref(value));
+        }
         if self.hold(key) {
             self.push(value);
         } else {
             self.hold(value);
+        }
+        (key, value)
+    }
+
+    #[inline(always)]
+    fn keep_ref(&mut self, ob: *mut PyObject) -> *mut PyObject {
+        let owned = unsafe {
+            (*ob).ob_tid == self.thread_id
+                || (*ob)
+                    .ob_ref_local
+                    .load(core::sync::atomic::Ordering::Relaxed)
+                    == u32::MAX
+        };
+        let copy = if owned || !is_lock_free_leaf(ob) {
+            core::ptr::null_mut()
+        } else {
+            private_copy(ob)
+        };
+        if copy.is_null() {
+            self.push(ob);
+            ob
+        } else {
+            self.kept.push(copy);
+            copy
         }
     }
 
@@ -152,4 +189,61 @@ pub(crate) fn type_dict_contains(ty: &PyTypeRef, key: PyStrRef) -> bool {
         MEMO.with(|memo| memo[slot].set((ty_addr, key_addr, tag, found)));
     }
     found
+}
+
+/// The id CPython stores in `ob_tid` of objects this thread creates.
+#[cfg(Py_GIL_DISABLED)]
+fn current_thread_id() -> usize {
+    thread_local! {
+        static THREAD_ID: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+    THREAD_ID.with(|id| {
+        if id.get() == 0 {
+            unsafe {
+                let ob = pyo3_ffi::PyFloat_FromDouble(0.0);
+                if ob.is_null() {
+                    pyo3_ffi::PyErr_Clear();
+                    return 0;
+                }
+                id.set((*ob).ob_tid);
+                crate::ffi::Py_DECREF(ob);
+            }
+        }
+        id.get()
+    })
+}
+
+/// A new int, float or str equal to the lock-free leaf `ob`, or null.
+#[cfg(Py_GIL_DISABLED)]
+#[cold]
+#[inline(never)]
+fn private_copy(ob: *mut PyObject) -> *mut PyObject {
+    use crate::typeref::{FLOAT_TYPE, INT_TYPE, STR_TYPE};
+    unsafe {
+        let ob_type = crate::ffi::PyObject_Type(ob);
+        let copy = if ob_type == STR_TYPE {
+            match crate::ffi::PyStrRef::from_ptr_unchecked(ob).as_str() {
+                Some(s) => pyo3_ffi::PyUnicode_FromStringAndSize(
+                    s.as_ptr().cast(),
+                    crate::util::usize_to_isize(s.len()),
+                ),
+                None => core::ptr::null_mut(),
+            }
+        } else if ob_type == FLOAT_TYPE {
+            pyo3_ffi::PyFloat_FromDouble(pyo3_ffi::PyFloat_AsDouble(ob))
+        } else if ob_type == INT_TYPE {
+            let val = pyo3_ffi::PyLong_AsLongLong(ob);
+            if val == -1 && !pyo3_ffi::PyErr_Occurred().is_null() {
+                core::ptr::null_mut()
+            } else {
+                pyo3_ffi::PyLong_FromLongLong(val)
+            }
+        } else {
+            core::ptr::null_mut()
+        };
+        if copy.is_null() {
+            pyo3_ffi::PyErr_Clear();
+        }
+        copy
+    }
 }

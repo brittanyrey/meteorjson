@@ -70,7 +70,7 @@ impl Iterator for PyDictIterator {
                 self.idx = self.len;
                 return None;
             }
-            self.held.hold_pair(self.next_key, self.next_value);
+            (self.next_key, self.next_value) = self.held.hold_pair(self.next_key, self.next_value);
         }
 
         self.idx += 1;
