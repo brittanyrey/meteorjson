@@ -85,7 +85,21 @@ class TestFreeThreading:
 
         _race(mutate, lambda: meteorjson.dumps(shared))
 
+    def test_dumps_dict_mutated_concurrently(self):
+        shared = {_text(i): [_text(i)] for i in range(64)}
+
+        def mutate(i):
+            shared[_text(i % 512)] = [_text(i)]
+            shared.pop(_text((i * 7) % 512), None)
+
+        _race(mutate, lambda: meteorjson.dumps(shared))
+
     @pytest.mark.skipif(not IS_FREETHREADING, reason="GIL builds borrow items")
     def test_default_clears_list(self):
         lst = [object()] + [_text(i) for i in range(100)]
         assert meteorjson.dumps(lst, default=lambda _: lst.clear()) == b"[null]"
+
+    @pytest.mark.skipif(not IS_FREETHREADING, reason="GIL builds borrow items")
+    def test_default_clears_dict(self):
+        d = {"a": object(), **{str(i): _text(i) for i in range(100)}}
+        assert meteorjson.dumps(d, default=lambda _: d.clear()) == b'{"a":null}'

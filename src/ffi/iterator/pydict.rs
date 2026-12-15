@@ -10,6 +10,8 @@ pub(crate) struct PyDictIterator {
     pos: isize,
     next_key: *mut PyObject,
     next_value: *mut PyObject,
+    #[cfg(Py_GIL_DISABLED)]
+    held: crate::ffi::HeldRefs,
 }
 
 impl PyDictIterator {
@@ -23,6 +25,8 @@ impl PyDictIterator {
             pos: 0,
             next_key: core::ptr::null_mut(),
             next_value: core::ptr::null_mut(),
+            #[cfg(Py_GIL_DISABLED)]
+            held: crate::ffi::HeldRefs::default(),
         }
     }
 
@@ -36,17 +40,29 @@ impl Iterator for PyDictIterator {
 
     #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
+        #[cfg(Py_GIL_DISABLED)]
+        self.held.release();
         if self.idx == self.len() {
             return None;
         }
 
-        unsafe {
+        #[cfg_attr(not(Py_GIL_DISABLED), allow(unused_variables))]
+        let found = unsafe {
             crate::ffi::PyDict_Next(
                 self.ob.as_ptr(),
                 &raw mut self.pos,
                 &raw mut self.next_key,
                 &raw mut self.next_value,
-            );
+            )
+        };
+        // The dict may shrink while its critical section is suspended.
+        #[cfg(Py_GIL_DISABLED)]
+        {
+            if found == 0 {
+                self.idx = self.len;
+                return None;
+            }
+            self.held.hold_pair(self.next_key, self.next_value);
         }
 
         self.idx += 1;
@@ -70,5 +86,5 @@ impl ExactSizeIterator for PyDictIterator {
 
 impl core::iter::FusedIterator for PyDictIterator {}
 
-#[cfg(feature = "trusted_len")]
+#[cfg(all(feature = "trusted_len", not(Py_GIL_DISABLED)))]
 unsafe impl core::iter::TrustedLen for PyDictIterator {}

@@ -43,6 +43,17 @@ impl HeldRefs {
         held
     }
 
+    /// Holds a dict entry. A held key can suspend the section before its
+    /// value is used, so then the value is held too.
+    #[inline(always)]
+    pub fn hold_pair(&mut self, key: *mut PyObject, value: *mut PyObject) {
+        if self.hold(key) {
+            self.push(value);
+        } else {
+            self.hold(value);
+        }
+    }
+
     fn push(&mut self, ob: *mut PyObject) {
         unsafe { crate::ffi::Py_INCREF(ob) };
         self.refs.push(ob);

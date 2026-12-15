@@ -194,6 +194,11 @@ where
             cold_path!();
             return Err(SerializeError::RecursionLimit);
         }
+        with_critical_section(dict.as_ptr(), || self.serialize_map_locked(dict))
+    }
+
+    #[inline(always)]
+    fn serialize_map_locked(&mut self, dict: PyDictRef) -> Result<(), SerializeError> {
         if dict.len() == 0 {
             self.writer.reserve_minimum()?;
             self.writer.put_slice(b"{}");
@@ -358,8 +363,9 @@ where
             self.recursion -= 1;
             res
         } else {
-            let res =
-                self.serialize_dataclass_inner_fast(unsafe { PyDictRef::from_ptr_unchecked(dict) });
+            let res = with_critical_section(dict, || {
+                self.serialize_dataclass_inner_fast(unsafe { PyDictRef::from_ptr_unchecked(dict) })
+            });
             unsafe {
                 Py_DECREF(dict);
             }
