@@ -211,7 +211,10 @@ impl PyStrRef {
             } else if (*op.cast::<PyASCIIObject>()).state & STATE_COMPACT_ASCII == 0 {
                 cold_path!();
                 to_str_via_ffi(op)
-            } else if (*op.cast::<PyCompactUnicodeObject>()).utf8_length != 0 {
+            } else if cfg!(not(Py_GIL_DISABLED))
+                // Free-threaded builds fill the UTF-8 cache under the str's lock.
+                && (*op.cast::<PyCompactUnicodeObject>()).utf8_length != 0
+            {
                 let ptr = ((*op.cast::<PyCompactUnicodeObject>()).utf8).cast::<u8>();
                 let len =
                     crate::util::isize_to_usize((*op.cast::<PyCompactUnicodeObject>()).utf8_length);
