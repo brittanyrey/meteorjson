@@ -28,7 +28,7 @@ use crate::ffi::{
     BorrowedPyRef, Py_DECREF, Py_REFCNT, PyBoolRef, PyDateRef, PyDateTimeRef, PyDictIterator,
     PyDictRef, PyErr_Clear, PyFloatRef, PyFragmentRef, PyIntRef, PyListIterator, PyListRef,
     PyObject_GetAttr, PyObject_Type, PyStrRef, PyStrSubclassRef, PyTimeRef, PyTupleIterator,
-    PyTupleRef, PyTypeRef, PyUuidRef, PyVectorcall_NARGS,
+    PyTupleRef, PyTypeRef, PyUuidRef, PyVectorcall_NARGS, with_critical_section,
 };
 
 // A bulk estimate; each value reserves its own output before writing.
@@ -151,6 +151,11 @@ where
             cold_path!();
             return Err(SerializeError::RecursionLimit);
         }
+        with_critical_section(ob.as_ptr(), || self.serialize_list_locked(ob))
+    }
+
+    #[inline(always)]
+    fn serialize_list_locked(&mut self, ob: PyListRef) -> Result<(), SerializeError> {
         if ob.len() == 0 {
             self.writer.reserve_minimum()?;
             self.writer.put_slice(b"[]");

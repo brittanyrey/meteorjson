@@ -2,8 +2,43 @@
 
 import sys
 import threading
+import time
+
+import pytest
 
 import meteorjson
+
+from .util import IS_FREETHREADING
+
+
+def _race(mutate, serialize, seconds=0.5):
+    """Calls `serialize` from 4 threads while another thread calls `mutate`."""
+    stop = threading.Event()
+    errors = []
+
+    def reader():
+        while not stop.is_set():
+            try:
+                serialize()
+            except Exception as exc:
+                errors.append(exc)
+                stop.set()
+
+    def writer():
+        i = 0
+        while not stop.is_set():
+            mutate(i)
+            i += 1
+
+    threads = [threading.Thread(target=reader) for _ in range(4)]
+    threads.append(threading.Thread(target=writer))
+    for t in threads:
+        t.start()
+    time.sleep(seconds)
+    stop.set()
+    for t in threads:
+        t.join()
+    assert not errors, errors[0]
 
 
 def _text(i):
@@ -39,3 +74,18 @@ class TestFreeThreading:
         for t in threads:
             t.join()
         assert not errors, errors[0]
+
+    def test_dumps_list_mutated_concurrently(self):
+        shared = [_text(i) for i in range(64)]
+
+        def mutate(i):
+            shared.append({"k": [_text(i)]})
+            if len(shared) > 256:
+                del shared[:128]
+
+        _race(mutate, lambda: meteorjson.dumps(shared))
+
+    @pytest.mark.skipif(not IS_FREETHREADING, reason="GIL builds borrow items")
+    def test_default_clears_list(self):
+        lst = [object()] + [_text(i) for i in range(100)]
+        assert meteorjson.dumps(lst, default=lambda _: lst.clear()) == b"[null]"

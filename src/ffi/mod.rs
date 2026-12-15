@@ -7,6 +7,7 @@ mod buffer;
 mod bytes;
 pub(crate) mod compat;
 mod fragment;
+mod freethreading;
 mod iterator;
 mod numpy;
 mod pyboolref;
@@ -37,6 +38,10 @@ pub(crate) use numpy::{
 };
 
 pub(crate) use compat::*;
+
+#[cfg(Py_GIL_DISABLED)]
+pub(crate) use freethreading::HeldRefs;
+pub(crate) use freethreading::with_critical_section;
 
 #[allow(unused_imports)]
 pub(crate) use {

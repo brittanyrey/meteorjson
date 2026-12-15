@@ -234,6 +234,19 @@ impl PyStrRef {
     pub fn as_str(&self) -> Option<&'static str> {
         to_str_via_ffi(self.as_ptr())
     }
+
+    /// Whether `as_str()` reads the str's ASCII data without calling CPython.
+    #[cfg(Py_GIL_DISABLED)]
+    #[inline(always)]
+    pub fn is_compact_ascii(&self) -> bool {
+        #[cfg(feature = "inline_str")]
+        unsafe {
+            (*self.as_ptr().cast::<PyASCIIObject>()).state & STATE_COMPACT_ASCII
+                == STATE_COMPACT_ASCII
+        }
+        #[cfg(not(feature = "inline_str"))]
+        false
+    }
 }
 
 #[repr(transparent)]

@@ -1,14 +1,80 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright ijl (2026)
 
-#[allow(unused)]
-unsafe extern "C" {
-    pub fn PyMutex_IsLocked(m: *mut pyo3_ffi::PyMutex) -> core::ffi::c_int;
+use crate::ffi::PyObject;
 
-    pub fn PyCriticalSection_BeginMutex(
-        c: *mut pyo3_ffi::PyCriticalSection,
-        m: *mut pyo3_ffi::PyMutex,
-    ) -> core::ffi::c_int;
+/// Runs `f` inside the critical section of `ob` on free-threaded builds.
+/// CPython suspends the section while the thread blocks or runs Python code,
+/// so items borrowed from `ob` must be held across such calls; see `HeldRefs`.
+#[inline(always)]
+pub(crate) fn with_critical_section<R>(ob: *mut PyObject, f: impl FnOnce() -> R) -> R {
+    #[cfg(Py_GIL_DISABLED)]
+    {
+        let mut cs = core::mem::MaybeUninit::<pyo3_ffi::PyCriticalSection>::uninit();
+        unsafe { pyo3_ffi::PyCriticalSection_Begin(cs.as_mut_ptr(), ob) };
+        let ret = f();
+        unsafe { pyo3_ffi::PyCriticalSection_End(cs.as_mut_ptr()) };
+        ret
+    }
+    #[cfg(not(Py_GIL_DISABLED))]
+    {
+        let _ = ob;
+        f()
+    }
+}
 
-    pub fn PyCriticalSection_End(c: *mut pyo3_ffi::PyCriticalSection);
+/// References to container items borrowed under a critical section. Leaves
+/// that can neither run Python code nor lock another object are not held.
+#[cfg(Py_GIL_DISABLED)]
+#[derive(Default)]
+pub(crate) struct HeldRefs {
+    refs: Vec<*mut PyObject>,
+}
+
+#[cfg(Py_GIL_DISABLED)]
+impl HeldRefs {
+    /// Holds `ob` unless it is a leaf; returns whether it was held.
+    #[inline(always)]
+    pub fn hold(&mut self, ob: *mut PyObject) -> bool {
+        let held = !is_lock_free_leaf(ob);
+        if held {
+            self.push(ob);
+        }
+        held
+    }
+
+    fn push(&mut self, ob: *mut PyObject) {
+        unsafe { crate::ffi::Py_INCREF(ob) };
+        self.refs.push(ob);
+    }
+
+    /// Releases the previous item.
+    #[inline(always)]
+    pub fn release(&mut self) {
+        for ob in self.refs.drain(..) {
+            unsafe { crate::ffi::Py_DECREF(ob) };
+        }
+    }
+}
+
+#[cfg(Py_GIL_DISABLED)]
+impl Drop for HeldRefs {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+#[cfg(Py_GIL_DISABLED)]
+#[inline(always)]
+fn is_lock_free_leaf(ob: *mut PyObject) -> bool {
+    use crate::typeref::{BOOL_TYPE, FLOAT_TYPE, INT_TYPE, NONE_TYPE, STR_TYPE};
+    unsafe {
+        let ob_type = crate::ffi::PyObject_Type(ob);
+        ob_type == INT_TYPE
+            || ob_type == FLOAT_TYPE
+            || ob_type == BOOL_TYPE
+            || ob_type == NONE_TYPE
+            || (ob_type == STR_TYPE
+                && crate::ffi::PyStrRef::from_ptr_unchecked(ob).is_compact_ascii())
+    }
 }
