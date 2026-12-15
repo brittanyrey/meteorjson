@@ -232,6 +232,37 @@ pub(crate) unsafe extern "C" fn PyInit_meteorjson() -> *mut PyModuleDef {
 
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn loads(_self: *mut PyObject, obj: *mut PyObject) -> *mut PyObject {
+    // Free-threaded: another thread could resize, release, or write a
+    // bytearray or memoryview while it is parsed, so parse a bytes copy taken
+    // under a buffer export. Raise before dropping the copy, since the error
+    // may refer to its text. Other buffers fall through to the type error.
+    #[cfg(Py_GIL_DISABLED)]
+    unsafe {
+        let ob_type = crate::ffi::PyObject_Type(obj);
+        if ob_type == &raw mut pyo3_ffi::PyByteArray_Type
+            || ob_type == &raw mut pyo3_ffi::PyMemoryView_Type
+        {
+            let mut view = core::mem::MaybeUninit::<pyo3_ffi::Py_buffer>::uninit();
+            if pyo3_ffi::PyObject_GetBuffer(obj, view.as_mut_ptr(), pyo3_ffi::PyBUF_C_CONTIGUOUS)
+                < 0
+            {
+                pyo3_ffi::PyErr_Clear();
+            } else {
+                let view = view.assume_init_mut();
+                // A bytearray's same-size writes still run under its lock.
+                let copy = crate::ffi::with_critical_section(obj, || {
+                    pyo3_ffi::PyBytes_FromStringAndSize(view.buf.cast(), view.len)
+                });
+                pyo3_ffi::PyBuffer_Release(view);
+                if copy.is_null() {
+                    return null_mut();
+                }
+                let ret = deserialize(copy).map_or_else(raise_loads_exception, NonNull::as_ptr);
+                crate::ffi::Py_DECREF(copy);
+                return ret;
+            }
+        }
+    }
     deserialize(obj).map_or_else(raise_loads_exception, NonNull::as_ptr)
 }
 

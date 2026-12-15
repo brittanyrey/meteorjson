@@ -9,11 +9,8 @@ use std::borrow::Cow;
 
 const INVALID_STR: &str = "str is not valid UTF-8: surrogates not allowed";
 
-#[cfg(all(CPython, not(Py_GIL_DISABLED)))]
+#[cfg(CPython)]
 const INPUT_TYPE_MESSAGE: &str = "Input must be bytes, bytearray, memoryview, or str";
-
-#[cfg(all(CPython, Py_GIL_DISABLED))]
-const INPUT_TYPE_MESSAGE: &str = "Input must be bytes or str";
 
 #[cfg(not(CPython))]
 const INPUT_TYPE_MESSAGE: &str = "Input must be bytes, bytearray, or str";

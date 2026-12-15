@@ -174,3 +174,21 @@ class TestFreeThreading:
             json.dumps(value, sort_keys=True, **compact).encode(),
             json.dumps(value, **compact).encode(),
         ]
+
+    def test_loads_bytearray_resized_concurrently(self):
+        doc = meteorjson.dumps([_text(i) for i in range(64)])
+        shared = bytearray(doc)
+
+        def mutate(i):
+            try:
+                shared[:] = doc if i % 2 else doc[: i % len(doc)]
+            except BufferError:
+                pass
+
+        def parse():
+            try:
+                meteorjson.loads(shared)
+            except meteorjson.JSONDecodeError:
+                pass
+
+        _race(mutate, parse)
