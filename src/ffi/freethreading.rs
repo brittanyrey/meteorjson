@@ -26,10 +26,23 @@ pub(crate) fn with_critical_section<R>(ob: *mut PyObject, f: impl FnOnce() -> R)
 /// References to container items borrowed under a critical section. Leaves
 /// that can neither run Python code nor lock another object are not held.
 #[cfg(Py_GIL_DISABLED)]
-#[derive(Default)]
 pub(crate) struct HeldRefs {
-    refs: Vec<*mut PyObject>,
+    item: [*mut PyObject; 2],
+    item_len: usize,
+    kept: Vec<*mut PyObject>,
     keep: bool,
+}
+
+#[cfg(Py_GIL_DISABLED)]
+impl Default for HeldRefs {
+    fn default() -> Self {
+        Self {
+            item: [core::ptr::null_mut(); 2],
+            item_len: 0,
+            kept: Vec::new(),
+            keep: false,
+        }
+    }
 }
 
 #[cfg(Py_GIL_DISABLED)]
@@ -62,28 +75,33 @@ impl HeldRefs {
 
     fn push(&mut self, ob: *mut PyObject) {
         unsafe { crate::ffi::Py_INCREF(ob) };
-        self.refs.push(ob);
+        if self.keep {
+            self.kept.push(ob);
+        } else {
+            self.item[self.item_len] = ob;
+            self.item_len += 1;
+        }
     }
 
-    /// Releases the previous item unless every item is kept.
+    /// Releases the previous item.
     #[inline(always)]
     pub fn release(&mut self) {
-        if !self.keep {
-            self.release_all();
+        for ob in &self.item[..self.item_len] {
+            unsafe { crate::ffi::Py_DECREF(*ob) };
         }
-    }
-
-    fn release_all(&mut self) {
-        for ob in self.refs.drain(..) {
-            unsafe { crate::ffi::Py_DECREF(ob) };
-        }
+        self.item_len = 0;
     }
 }
 
 #[cfg(Py_GIL_DISABLED)]
 impl Drop for HeldRefs {
     fn drop(&mut self) {
-        self.release_all();
+        self.release();
+        for ob in self.kept.drain(..) {
+            unsafe {
+                crate::ffi::Py_DECREF(ob);
+            }
+        }
     }
 }
 
@@ -97,7 +115,6 @@ fn is_lock_free_leaf(ob: *mut PyObject) -> bool {
             || ob_type == FLOAT_TYPE
             || ob_type == BOOL_TYPE
             || ob_type == NONE_TYPE
-            || (ob_type == STR_TYPE
-                && crate::ffi::PyStrRef::from_ptr_unchecked(ob).is_compact_ascii())
+            || (ob_type == STR_TYPE && crate::ffi::PyStrRef::from_ptr_unchecked(ob).has_utf8())
     }
 }

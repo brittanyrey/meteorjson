@@ -215,16 +215,8 @@ impl PyStrRef {
             } else if (*op.cast::<PyASCIIObject>()).state & STATE_COMPACT_ASCII == 0 {
                 cold_path!();
                 to_str_via_ffi(op)
-            } else if cfg!(not(Py_GIL_DISABLED))
-                // Free-threaded builds fill the UTF-8 cache under the str's lock.
-                && (*op.cast::<PyCompactUnicodeObject>()).utf8_length != 0
-            {
-                let ptr = ((*op.cast::<PyCompactUnicodeObject>()).utf8).cast::<u8>();
-                let len =
-                    crate::util::isize_to_usize((*op.cast::<PyCompactUnicodeObject>()).utf8_length);
-                Some(str_from_slice!(ptr, len))
             } else {
-                to_str_via_ffi(op)
+                cached_utf8(op).or_else(|| to_str_via_ffi(op))
             }
         }
     }
@@ -235,17 +227,54 @@ impl PyStrRef {
         to_str_via_ffi(self.as_ptr())
     }
 
-    /// Whether `as_str()` reads the str's ASCII data without calling CPython.
+    /// Whether `as_str()` returns without calling CPython, which may lock the
+    /// str to fill its UTF-8 cache.
     #[cfg(Py_GIL_DISABLED)]
     #[inline(always)]
-    pub fn is_compact_ascii(&self) -> bool {
+    pub fn has_utf8(&self) -> bool {
         #[cfg(feature = "inline_str")]
         unsafe {
-            (*self.as_ptr().cast::<PyASCIIObject>()).state & STATE_COMPACT_ASCII
-                == STATE_COMPACT_ASCII
+            let op = self.as_ptr();
+            let state = (*op.cast::<PyASCIIObject>()).state & STATE_COMPACT_ASCII;
+            state == STATE_COMPACT_ASCII || (state != 0 && cached_utf8(op).is_some())
         }
         #[cfg(not(feature = "inline_str"))]
         false
+    }
+}
+
+#[cfg(all(feature = "inline_str", not(Py_GIL_DISABLED)))]
+#[inline(always)]
+unsafe fn cached_utf8(op: *mut PyObject) -> Option<&'static str> {
+    unsafe {
+        let ob = op.cast::<PyCompactUnicodeObject>();
+        if (*ob).utf8_length == 0 {
+            return None;
+        }
+        Some(str_from_slice!(
+            (*ob).utf8.cast::<u8>(),
+            crate::util::isize_to_usize((*ob).utf8_length)
+        ))
+    }
+}
+
+// Another thread may be filling the UTF-8 cache: CPython stores `utf8_length`
+// and then publishes `utf8` with release ordering, so load the pointer first.
+#[cfg(all(feature = "inline_str", Py_GIL_DISABLED))]
+#[inline(always)]
+unsafe fn cached_utf8(op: *mut PyObject) -> Option<&'static str> {
+    unsafe {
+        let ob = op.cast::<PyCompactUnicodeObject>();
+        let utf8 = &raw const (*ob).utf8;
+        let ptr = (*utf8.cast::<core::sync::atomic::AtomicPtr<core::ffi::c_char>>())
+            .load(core::sync::atomic::Ordering::Acquire);
+        if ptr.is_null() {
+            return None;
+        }
+        Some(str_from_slice!(
+            ptr.cast::<u8>(),
+            crate::util::isize_to_usize((*ob).utf8_length)
+        ))
     }
 }
 
