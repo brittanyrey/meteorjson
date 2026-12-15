@@ -346,7 +346,7 @@ where
         }
         self.writer.reserve_minimum()?;
         let dict = unsafe { PyObject_GetAttr(ptr, DICT_STR) };
-        let ob_type = unsafe { PyObject_Type(ptr) };
+        let ob_type = PyTypeRef::from_pyobject(ptr);
         if dict.is_null() {
             cold_path!();
             unsafe {
@@ -355,7 +355,11 @@ where
             let res = self.serialize_dataclass_inner_fallback(ptr);
             self.recursion -= 1;
             res
-        } else if pydict_contains!(ob_type, SLOTS_STR) {
+        } else if pydict_contains!(
+            &ob_type,
+            // SAFETY: `SLOTS_STR` is interned at module init and never released.
+            unsafe { PyStrRef::from_ptr_unchecked(SLOTS_STR) }
+        ) {
             let res = self.serialize_dataclass_inner_fallback(ptr);
             unsafe {
                 Py_DECREF(dict);

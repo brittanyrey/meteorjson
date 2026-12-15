@@ -37,39 +37,30 @@ macro_rules! str_from_slice {
     };
 }
 
-#[cfg(all(CPython, Py_3_13))]
+#[cfg(all(CPython, Py_3_12, not(Py_GIL_DISABLED)))]
 macro_rules! pydict_contains {
     ($obj1:expr, $obj2:expr) => {
-        unsafe { crate::ffi::PyDict_Contains(crate::ffi::PyType_GetDict($obj1), $obj2) == 1 }
+        $obj1.dict_contains($obj2)
     };
 }
 
-#[cfg(all(CPython, Py_3_12, not(Py_3_13)))]
+#[cfg(all(CPython, Py_GIL_DISABLED))]
 macro_rules! pydict_contains {
     ($obj1:expr, $obj2:expr) => {
-        unsafe {
-            debug_assert!((*$obj2.cast::<crate::ffi::PyASCIIObject>()).hash != -1);
-            crate::ffi::_PyDict_Contains_KnownHash(
-                crate::ffi::PyType_GetDict($obj1),
-                $obj2,
-                (*$obj2.cast::<crate::ffi::PyASCIIObject>()).hash,
-            ) == 1
-        }
+        crate::ffi::type_dict_contains($obj1, $obj2)
     };
 }
 
 #[cfg(all(CPython, not(Py_3_12)))]
 macro_rules! pydict_contains {
-    ($obj1:expr, $obj2:expr) => {
+    ($obj1:expr, $obj2:expr) => {{
+        let (ty, key): (&crate::ffi::PyTypeRef, crate::ffi::PyStrRef) = ($obj1, $obj2);
         unsafe {
-            debug_assert!((*$obj2.cast::<crate::ffi::PyASCIIObject>()).hash != -1);
-            crate::ffi::_PyDict_Contains_KnownHash(
-                (*$obj1).tp_dict,
-                $obj2,
-                (*$obj2.cast::<crate::ffi::PyASCIIObject>()).hash,
-            ) == 1
+            let hash = (*key.as_ptr().cast::<crate::ffi::PyASCIIObject>()).hash;
+            debug_assert!(hash != -1);
+            crate::ffi::_PyDict_Contains_KnownHash((*ty.as_ptr()).tp_dict, key.as_ptr(), hash) == 1
         }
-    };
+    }};
 }
 
 #[cfg(not(CPython))]

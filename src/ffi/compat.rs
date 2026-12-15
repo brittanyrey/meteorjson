@@ -31,6 +31,43 @@ impl PyTypeRef {
     pub(crate) const fn as_ptr(&self) -> *mut pyo3_ffi::PyTypeObject {
         self.ptr.as_ptr()
     }
+
+    /// The type's version tag. CPython changes it whenever the type is
+    /// modified; 0 means the type has none.
+    #[cfg(Py_GIL_DISABLED)]
+    #[inline]
+    pub(crate) fn version_tag(&self) -> u32 {
+        use core::sync::atomic::{AtomicU32, Ordering};
+
+        const { assert!(align_of::<AtomicU32>() == align_of::<u32>()) };
+        let tag = self
+            .as_ptr()
+            .wrapping_byte_add(core::mem::offset_of!(
+                pyo3_ffi::PyTypeObject,
+                tp_version_tag
+            ))
+            .cast::<u32>();
+        // SAFETY: `tag` is the `c_uint` field of the live type object `self`
+        // points to, so it is valid and `u32`-aligned, and on free-threaded
+        // builds CPython writes it only with atomic stores (`set_version_unlocked`).
+        unsafe { AtomicU32::from_ptr(tag) }.load(Ordering::Acquire)
+    }
+
+    /// Whether the type's dict contains `key`.
+    #[cfg(all(CPython, Py_3_12))]
+    pub(crate) fn dict_contains(&self, key: crate::ffi::PyStrRef) -> bool {
+        // SAFETY: `self` points to a live type object and `dumps` runs on an
+        // attached thread. An object's type is ready, so it has a dict, and
+        // `PyType_GetDict` returns a new reference to it.
+        let dict = unsafe { pyo3_ffi::PyType_GetDict(self.as_ptr()) };
+        // SAFETY: `dict` is the live dict just returned and `key` a live `str`.
+        let found = unsafe { pyo3_ffi::PyDict_Contains(dict, key.as_ptr()) } == 1;
+        // SAFETY: releases only the reference `PyType_GetDict` returned.
+        unsafe {
+            pyo3_ffi::Py_DECREF(dict);
+        }
+        found
+    }
 }
 
 #[cfg(Py_GIL_DISABLED)]

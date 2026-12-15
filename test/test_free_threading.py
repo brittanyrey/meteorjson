@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
+import dataclasses
+import gc
 import json
 import sys
 import threading
 import time
+import weakref
 
 import pytest
 
@@ -122,3 +125,28 @@ class TestFreeThreading:
         d["!"] = object()
         out = meteorjson.dumps(d, option=option, default=lambda _: d.clear())
         assert out == expected.encode()
+
+    def test_dataclass_freed_after_dumps(self):
+        def dump_point():
+            @dataclasses.dataclass
+            class Point:
+                x: int = 1
+
+            assert meteorjson.dumps(Point()) == b'{"x":1}'
+            return weakref.ref(Point)
+
+        point_type = dump_point()
+        gc.collect()
+        assert point_type() is None
+
+    def test_type_made_dataclass_after_dumps(self):
+        class Point:
+            x: int = 1
+
+        # Each attribute lookup assigns the type a version tag if it has none.
+        assert Point().x == 1
+        with pytest.raises(meteorjson.JSONEncodeError):
+            meteorjson.dumps(Point())
+        dataclasses.dataclass(Point)
+        assert Point().x == 1
+        assert meteorjson.dumps(Point()) == b'{"x":1}'

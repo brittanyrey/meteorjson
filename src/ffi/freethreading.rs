@@ -2,6 +2,8 @@
 // Copyright ijl (2026)
 
 use crate::ffi::PyObject;
+#[cfg(Py_GIL_DISABLED)]
+use crate::ffi::{PyStrRef, PyTypeRef};
 
 /// Runs `f` inside the critical section of `ob` on free-threaded builds.
 /// CPython suspends the section while the thread blocks or runs Python code,
@@ -117,4 +119,37 @@ fn is_lock_free_leaf(ob: *mut PyObject) -> bool {
             || ob_type == NONE_TYPE
             || (ob_type == STR_TYPE && crate::ffi::PyStrRef::from_ptr_unchecked(ob).has_utf8())
     }
+}
+
+/// Whether `ty`'s dict contains `key`. Every thread shares the type dict, so
+/// looking it up takes references other threads contend on; the answer is
+/// memoized per thread until the type's version tag changes, which CPython
+/// does whenever the type is modified.
+#[cfg(Py_GIL_DISABLED)]
+pub(crate) fn type_dict_contains(ty: &PyTypeRef, key: PyStrRef) -> bool {
+    use core::cell::Cell;
+
+    thread_local! {
+        static MEMO: [Cell<(usize, usize, u32, bool)>; 8] =
+            const { [const { Cell::new((0, 0, 0, false)) }; 8] };
+    }
+
+    let tag = ty.version_tag();
+    let ty_addr = ty.as_ptr().addr();
+    let key_addr = key.as_ptr().addr();
+    let slot = ((ty_addr >> 4) ^ (key_addr >> 3)) & 7;
+    if tag != 0
+        && let Some(found) = MEMO.with(|memo| {
+            let (t, k, v, found) = memo[slot].get();
+            (t == ty_addr && k == key_addr && v == tag).then_some(found)
+        })
+    {
+        return found;
+    }
+
+    let found = ty.dict_contains(key);
+    if tag != 0 {
+        MEMO.with(|memo| memo[slot].set((ty_addr, key_addr, tag, found)));
+    }
+    found
 }

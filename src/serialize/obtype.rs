@@ -12,7 +12,7 @@ use crate::typeref::{
 
 use crate::ffi::{
     Py_TPFLAGS_DICT_SUBCLASS, Py_TPFLAGS_LIST_SUBCLASS, Py_TPFLAGS_LONG_SUBCLASS,
-    Py_TPFLAGS_UNICODE_SUBCLASS, PyType_GetFlags, PyTypeRef,
+    Py_TPFLAGS_UNICODE_SUBCLASS, PyStrRef, PyType_GetFlags, PyTypeRef,
 };
 
 pub(crate) enum ObType {
@@ -123,7 +123,8 @@ pub(crate) fn pyobject_to_obtype_unlikely(ob: PyTypeRef, opts: u32) -> ObType {
         }
 
         if opt_disabled!(opts, PASSTHROUGH_DATACLASS)
-            && pydict_contains!(ob_type, DATACLASS_FIELDS_STR)
+            // SAFETY: `DATACLASS_FIELDS_STR` is interned at module init and never released.
+            && pydict_contains!(&ob, PyStrRef::from_ptr_unchecked(DATACLASS_FIELDS_STR))
         {
             return ObType::Dataclass;
         }

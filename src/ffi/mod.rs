@@ -39,9 +39,9 @@ pub(crate) use numpy::{
 
 pub(crate) use compat::*;
 
-#[cfg(Py_GIL_DISABLED)]
-pub(crate) use freethreading::HeldRefs;
 pub(crate) use freethreading::with_critical_section;
+#[cfg(Py_GIL_DISABLED)]
+pub(crate) use freethreading::{HeldRefs, type_dict_contains};
 
 #[allow(unused_imports)]
 pub(crate) use {
