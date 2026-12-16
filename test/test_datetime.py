@@ -65,6 +65,89 @@ assert meteorjson.dumps(items) == b'["2026-01-01T00:00:00+00:00"]'
     assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.parametrize(
+    "mode", ["offset_error", "convert_error", "normalize_error", "bad_offset"]
+)
+def test_timezone_callback_failure_is_catchable(mode):
+    script = """\
+from datetime import datetime, timedelta, tzinfo
+import meteorjson
+
+calls = []
+offset_error = ValueError("timezone callback failed")
+normalize_error = ValueError("normalization failed")
+
+class Zone(tzinfo):
+    def utcoffset(self, value):
+        calls.append("utcoffset")
+        if MODE == "bad_offset":
+            return None
+        raise offset_error
+    def dst(self, value):
+        return timedelta(0)
+
+class ConvertingZone(Zone):
+    def convert(self, value):
+        return value
+    @property
+    def dst(self):
+        # Only the convert dispatch should reach this provider's utcoffset.
+        raise AttributeError("dst")
+
+class NormalizingZone(Zone):
+    def normalize(self, value):
+        calls.append("normalize")
+        raise normalize_error
+    def utcoffset(self, value):
+        calls.append("utcoffset")
+        return timedelta(0)
+
+zone_type, expected_call, expected_cause = {
+    "offset_error": (Zone, "utcoffset", offset_error),
+    "convert_error": (ConvertingZone, "utcoffset", offset_error),
+    "normalize_error": (NormalizingZone, "normalize", normalize_error),
+    "bad_offset": (Zone, "utcoffset", None),
+}[MODE]
+try:
+    meteorjson.dumps(datetime(2024, 1, 1, tzinfo=zone_type()))
+except meteorjson.JSONEncodeError as exc:
+    assert exc.__cause__ is expected_cause, exc.__cause__
+else:
+    raise AssertionError("invalid timezone offset was accepted")
+assert calls == [expected_call], calls
+""".replace("MODE", repr(mode))
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        env={**os.environ, "PYTHONMALLOC": "debug"},
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_timezone_normalize_releases_callback_results():
+    offset = datetime.timedelta(minutes=45)
+    normalized = datetime.datetime(2024, 1, 1, tzinfo=datetime.timezone(offset))
+
+    class NormalizingZone(datetime.tzinfo):
+        def normalize(self, value):
+            return normalized
+
+        def utcoffset(self, value):
+            raise AssertionError("expected utcoffset on the normalized datetime")
+
+        def dst(self, value):
+            return None
+
+        def tzname(self, value):
+            return None
+
+    value = datetime.datetime(2024, 1, 1, tzinfo=NormalizingZone())
+    before = (sys.getrefcount(normalized), sys.getrefcount(offset))
+    assert meteorjson.dumps(value) == b'"2024-01-01T00:00:00+00:45"'
+    assert (sys.getrefcount(normalized), sys.getrefcount(offset)) == before
+
+
 AMSTERDAM_1937_DATETIMES_WITH_Z = (
     b'["1937-01-01T12:00:27.000087+00:20"]',
     b'["1937-01-01T12:00:27.000087Z"]',

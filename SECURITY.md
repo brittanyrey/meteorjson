@@ -11,6 +11,11 @@ objects. Its security boundary is between untrusted data and the Python process
 using the library. It does not provide isolation from Python code executing in
 that process.
 
+## Unsupported builds
+
+Free-threaded Python builds (`Py_GIL_DISABLED`) are unsupported and excluded from
+the security guarantees in this policy.
+
 ## Attacker capabilities and security goals
 
 An attacker may control the contents of JSON passed to `loads`. An attacker may also control values that an application passes to `dumps`.
@@ -46,8 +51,7 @@ of `dumps`. In particular:
   and metadata valid and stable throughout serialization. An interface getter
   must not invalidate that storage during lookup.
 - Other threads must not mutate the input graph or its backing storage during
-  serialization. This condition applies to both conventional and free-threaded
-  builds. Applications must coordinate access to shared mutable inputs.
+  serialization. Applications must coordinate access to shared mutable inputs.
 
 Mutation that violates these conditions is unsupported and outside the security
 guarantee.

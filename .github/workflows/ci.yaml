@@ -51,10 +51,14 @@ jobs:
       - run: ./script/lint
       - run: git diff --exit-code
 
-  test:
-    name: test
+  python-tests:
+    name: Test CPython ${{ matrix.python }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
     permissions:
       contents: read
     steps:
@@ -65,7 +69,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.13"
-          python-version: "3.14"
+          python-version: ${{ matrix.python }}
           activate-environment: true
           no-project: true
           enable-cache: true
@@ -98,12 +102,13 @@ jobs:
           PYTHONMALLOC: "debug"
 
       - name: Test orjson imports and type stubs
+        if: matrix.python == '3.14'
         run: |
           build_python="$(command -v python)"
           uv build orjson-compat --out-dir target/wheels --python "$build_python"
           uv venv --python "$build_python" "$RUNNER_TEMP/orjson-compat"
           venv_python="$RUNNER_TEMP/orjson-compat/bin/python"
-          uv pip install --python "$venv_python" --no-index --find-links target/wheels 'meteorjson[orjson]'
+          uv pip install --python "$venv_python" --no-cache --no-index --find-links target/wheels 'meteorjson[orjson]'
           "$venv_python" - <<'PY'
           import sys
           from importlib import import_module
@@ -147,10 +152,21 @@ jobs:
           PY
           uv tool run ty@1.0.0 check --python "$venv_python" --python-version 3.14 "$typestubs"
 
+  test:
+    needs: python-tests
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: test "${{ needs.python-tests.result }}" = success
+
   free-threaded-smoke:
-    name: experimental CPython 3.14t smoke test
+    name: experimental CPython ${{ matrix.python }} smoke test
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.14t", "3.15t"]
     permissions:
       contents: read
     steps:
@@ -161,7 +177,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.13"
-          python-version: "3.14t"
+          python-version: ${{ matrix.python }}
           activate-environment: true
           no-project: true
 
@@ -169,13 +185,13 @@ jobs:
         with:
           toolchain: "1.95"
 
-      - run: uv pip install 'maturin>=1,<2'
+      - run: uv pip install 'maturin>=1,<2' pytest
       - name: Build experimental wheel
         env:
           METEORJSON_BUILD_FREETHREADED: "1"
         run: |
           maturin build --locked --profile=dev --interpreter=python
-          uv pip install --no-index --find-links target/wheels meteorjson
+          uv pip install --no-cache --no-index target/wheels/meteorjson-*.whl
 
       - name: Verify ordinary JSON round trips without enabling the GIL
         run: |
@@ -187,3 +203,7 @@ jobs:
           values = [None, True, 42, 1.25, "café", [], {}, {"nested": [1, "two", None]}]
           assert all(meteorjson.loads(meteorjson.dumps(value)) == value for value in values)
           PY
+
+      - run: python -m pytest -q test/test_dataclass.py
+        env:
+          PYTHONMALLOC: "debug"

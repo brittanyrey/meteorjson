@@ -2,7 +2,7 @@
 // Copyright ijl (2024-2025)
 
 #[macro_use]
-mod escape;
+pub(super) mod escape;
 #[macro_use]
 mod scalar;
 

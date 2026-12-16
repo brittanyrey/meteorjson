@@ -34,11 +34,11 @@ pub(crate) enum SerializeError {
 impl SerializeError {
     pub const fn may_have_cause(&self) -> bool {
         match self {
-            // CPython raises MemoryError before returning the failure that
-            // produces AllocationFailed; keep it as the cause rather than
-            // replacing it, so the reason for the failure survives.
+            // Keep the Python error from allocation or timezone callbacks as
+            // the cause so the original failure remains available to callers.
             SerializeError::UnsupportedType(_)
             | SerializeError::AllocationFailed
+            | SerializeError::DatetimeLibraryUnsupported
             | SerializeError::UuidInvalid => true,
             SerializeError::OutputTooLarge
             | SerializeError::ArgsMissingPositional
@@ -46,7 +46,6 @@ impl SerializeError {
             | SerializeError::ArgsMultipleOption
             | SerializeError::ArgsUnexpectedKeyword
             | SerializeError::ArgsInvalidOpts
-            | SerializeError::DatetimeLibraryUnsupported
             | SerializeError::DefaultRecursionLimit
             | SerializeError::Integer53Bits
             | SerializeError::Integer64Bits

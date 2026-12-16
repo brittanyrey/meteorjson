@@ -15,6 +15,24 @@ pub(crate) struct Offset {
     pub second: i32,
 }
 
+#[cfg(CPython)]
+#[inline]
+unsafe fn offset_from_pyobject(py_offset: *mut crate::ffi::PyObject) -> Option<Offset> {
+    if py_offset.is_null() {
+        return None;
+    }
+    let offset = if unsafe { pyo3_ffi::PyDelta_Check(py_offset) } != 0 {
+        Some(Offset {
+            second: unsafe { crate::ffi::PyDateTime_DELTA_GET_SECONDS(py_offset) },
+            day: unsafe { crate::ffi::PyDateTime_DELTA_GET_DAYS(py_offset) },
+        })
+    } else {
+        None
+    };
+    unsafe { Py_DECREF(py_offset) };
+    offset
+}
+
 #[derive(Clone)]
 #[repr(transparent)]
 pub(crate) struct PyDateTimeRef {
@@ -175,12 +193,7 @@ impl PyDateTimeRef {
                     // zoneinfo
                     let py_offset =
                         PyObject_CallMethodOneArg(tzinfo, UTCOFFSET_METHOD_STR, self.ptr.as_ptr());
-                    let offset = Offset {
-                        second: crate::ffi::PyDateTime_DELTA_GET_SECONDS(py_offset),
-                        day: crate::ffi::PyDateTime_DELTA_GET_DAYS(py_offset),
-                    };
-                    crate::ffi::Py_DECREF(py_offset);
-                    Some(offset)
+                    offset_from_pyobject(py_offset)
                 } else {
                     self.slow_offset(tzinfo)
                 }
@@ -198,35 +211,22 @@ impl PyDateTimeRef {
             if PyObject_HasAttr(tzinfo, CONVERT_METHOD_STR) == 1 {
                 // pendulum
                 let py_offset = PyObject_CallMethodNoArgs(self.ptr.as_ptr(), UTCOFFSET_METHOD_STR);
-                let offset = Offset {
-                    second: crate::ffi::PyDateTime_DELTA_GET_SECONDS(py_offset),
-                    day: crate::ffi::PyDateTime_DELTA_GET_DAYS(py_offset),
-                };
-                crate::ffi::Py_DECREF(py_offset);
-                Some(offset)
+                offset_from_pyobject(py_offset)
             } else if PyObject_HasAttr(tzinfo, NORMALIZE_METHOD_STR) == 1 {
                 // pytz
                 let method_ptr =
                     PyObject_CallMethodOneArg(tzinfo, NORMALIZE_METHOD_STR, self.ptr.as_ptr());
+                if method_ptr.is_null() {
+                    return None;
+                }
                 let py_offset = PyObject_CallMethodNoArgs(method_ptr, UTCOFFSET_METHOD_STR);
                 crate::ffi::Py_DECREF(method_ptr);
-                let offset = Offset {
-                    second: crate::ffi::PyDateTime_DELTA_GET_SECONDS(py_offset),
-                    day: crate::ffi::PyDateTime_DELTA_GET_DAYS(py_offset),
-                };
-                crate::ffi::Py_DECREF(py_offset);
-
-                Some(offset)
+                offset_from_pyobject(py_offset)
             } else if PyObject_HasAttr(tzinfo, DST_STR) == 1 {
                 // dateutil/arrow, datetime.timezone.utc
                 let py_offset =
                     PyObject_CallMethodOneArg(tzinfo, UTCOFFSET_METHOD_STR, self.ptr.as_ptr());
-                let offset = Offset {
-                    second: crate::ffi::PyDateTime_DELTA_GET_SECONDS(py_offset),
-                    day: crate::ffi::PyDateTime_DELTA_GET_DAYS(py_offset),
-                };
-                crate::ffi::Py_DECREF(py_offset);
-                Some(offset)
+                offset_from_pyobject(py_offset)
             } else {
                 None
             }

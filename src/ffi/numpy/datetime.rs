@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 // Copyright ijl (2022-2026), Ben Sully (2021)
 
-use crate::ffi::{Py_DECREF, PyListRef, PyObject, PyObject_GetAttr, PyStrRef, PyTupleRef};
+use crate::ffi::{
+    Py_DECREF, PyErr_Clear, PyListRef, PyObject, PyObject_GetAttr, PyStrRef, PyTupleRef,
+};
 use crate::opt::Opt;
 use crate::typeref::{DESCR_STR, DTYPE_STR};
 use jiff_core::{
@@ -88,7 +90,18 @@ impl NumpyDatetimeUnit {
     #[inline(never)]
     pub fn from_pyobject(ptr: *mut PyObject) -> Self {
         let dtype = unsafe { PyObject_GetAttr(ptr, DTYPE_STR) };
+        if dtype.is_null() {
+            unsafe { PyErr_Clear() };
+            return Self::Generic;
+        }
         let descr = unsafe { PyObject_GetAttr(dtype, DESCR_STR) };
+        if descr.is_null() {
+            unsafe {
+                Py_DECREF(dtype);
+                PyErr_Clear();
+            }
+            return Self::Generic;
+        }
         let el0 = unsafe { PyListRef::from_ptr_unchecked(descr).get(0) };
         let descr_str = unsafe { PyTupleRef::from_ptr_unchecked(el0).get(1) };
         match PyStrRef::from_ptr(descr_str) {

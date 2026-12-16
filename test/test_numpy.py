@@ -56,6 +56,44 @@ assert weak() is not None
 
 @pytest.mark.skipif(numpy is None, reason="numpy is not installed")
 class TestNumpy:
+    @pytest.mark.parametrize("field_names", [("x", "y"), ("a", "b")])
+    def test_overlapping_datetime_fields_do_not_crash(self, field_names):
+        code = textwrap.dedent(
+            """
+            import io
+            import sys
+
+            import meteorjson
+            import numpy
+
+            names = sys.argv[1:]
+            descr = ("M8[D]", {name: ("u8", 0) for name in names})
+            file = io.BytesIO()
+            numpy.lib.format.write_array_header_1_0(
+                file, {"descr": descr, "fortran_order": False, "shape": (1,)}
+            )
+            file.write(bytes(8))
+            assert file.tell() == 136
+            file.seek(0)
+            array = numpy.load(file, allow_pickle=False)
+            try:
+                meteorjson.dumps(array, option=meteorjson.OPT_SERIALIZE_NUMPY)
+            except TypeError:
+                pass
+            else:
+                raise AssertionError("expected a TypeError")
+            print("worker survived")
+            """
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code, *field_names],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert result.stdout.strip() == "worker survived"
+
     def test_generic_datetime64_failure_does_not_leak(self):
         array = numpy.empty(1, dtype="datetime64")
         for _ in range(50):

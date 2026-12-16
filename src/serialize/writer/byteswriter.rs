@@ -17,6 +17,136 @@ const OVERALLOCATION: usize = 64;
 const MINIMUM_RESERVE: usize = OVERALLOCATION * 2;
 const MAX_CAPACITY: usize = (isize::MAX as usize) - 1;
 
+#[inline(always)]
+fn needs_escape(byte: u8) -> bool {
+    byte < 0x20 || byte == b'"' || byte == b'\\'
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[inline(never)]
+#[expect(
+    clippy::cast_ptr_alignment,
+    reason = "AVX2 loadu and storeu accept unaligned byte pointers"
+)]
+/// Copies at most src.len() bytes; dst must have that capacity. Bytes after
+/// the returned escape offset may have been copied and must be overwritten.
+unsafe fn copy_safe_run_avx2(dst: *mut u8, src: &[u8]) -> usize {
+    use core::arch::x86_64::*;
+
+    unsafe {
+        let quote = _mm256_set1_epi8(b'"'.cast_signed());
+        let slash = _mm256_set1_epi8(b'\\'.cast_signed());
+        let high_bits = _mm256_set1_epi8(-32);
+        let zero = _mm256_setzero_si256();
+        let mut offset = 0;
+        while offset + 32 <= src.len() {
+            let value = _mm256_loadu_si256(src.as_ptr().add(offset).cast::<__m256i>());
+            _mm256_storeu_si256(dst.add(offset).cast::<__m256i>(), value);
+            let control = _mm256_cmpeq_epi8(_mm256_and_si256(value, high_bits), zero);
+            let escaped = _mm256_or_si256(
+                _mm256_or_si256(
+                    _mm256_cmpeq_epi8(value, quote),
+                    _mm256_cmpeq_epi8(value, slash),
+                ),
+                control,
+            );
+            let mask = _mm256_movemask_epi8(escaped).cast_unsigned();
+            if mask != 0 {
+                return offset + mask.trailing_zeros() as usize;
+            }
+            offset += 32;
+        }
+        while offset < src.len() {
+            let byte = src[offset];
+            dst.add(offset).write(byte);
+            if needs_escape(byte) {
+                return offset;
+            }
+            offset += 1;
+        }
+        offset
+    }
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[inline(never)]
+#[cfg_attr(
+    target_arch = "x86_64",
+    expect(
+        clippy::cast_ptr_alignment,
+        reason = "SSE2 loadu and storeu accept unaligned byte pointers"
+    )
+)]
+/// Copies at most src.len() bytes; dst must have that capacity. Bytes after
+/// the returned escape offset may have been copied and must be overwritten.
+unsafe fn copy_safe_run(dst: *mut u8, src: &[u8]) -> usize {
+    unsafe {
+        #[cfg(target_arch = "x86_64")]
+        if std::is_x86_feature_detected!("avx2") {
+            return copy_safe_run_avx2(dst, src);
+        }
+        let mut offset = 0;
+
+        #[cfg(target_arch = "x86_64")]
+        {
+            use core::arch::x86_64::*;
+            let quote = _mm_set1_epi8(b'"'.cast_signed());
+            let slash = _mm_set1_epi8(b'\\'.cast_signed());
+            let high_bits = _mm_set1_epi8(-32);
+            let zero = _mm_setzero_si128();
+            while offset + 16 <= src.len() {
+                let value = _mm_loadu_si128(src.as_ptr().add(offset).cast::<__m128i>());
+                _mm_storeu_si128(dst.add(offset).cast::<__m128i>(), value);
+                let control = _mm_cmpeq_epi8(_mm_and_si128(value, high_bits), zero);
+                let escaped = _mm_or_si128(
+                    _mm_or_si128(_mm_cmpeq_epi8(value, quote), _mm_cmpeq_epi8(value, slash)),
+                    control,
+                );
+                let mask = _mm_movemask_epi8(escaped).cast_unsigned();
+                if mask != 0 {
+                    return offset + mask.trailing_zeros() as usize;
+                }
+                offset += 16;
+            }
+        }
+
+        #[cfg(target_arch = "aarch64")]
+        {
+            use core::arch::aarch64::*;
+            let quote = vdupq_n_u8(b'"');
+            let slash = vdupq_n_u8(b'\\');
+            let space = vdupq_n_u8(0x20);
+            while offset + 16 <= src.len() {
+                let value = vld1q_u8(src.as_ptr().add(offset));
+                vst1q_u8(dst.add(offset), value);
+                let escaped = vorrq_u8(
+                    vorrq_u8(vceqq_u8(value, quote), vceqq_u8(value, slash)),
+                    vcltq_u8(value, space),
+                );
+                if vmaxvq_u8(escaped) != 0 {
+                    for index in 0..16 {
+                        if needs_escape(src[offset + index]) {
+                            return offset + index;
+                        }
+                    }
+                }
+                offset += 16;
+            }
+        }
+
+        while offset < src.len() {
+            let byte = src[offset];
+            dst.add(offset).write(byte);
+            if needs_escape(byte) {
+                return offset;
+            }
+            offset += 1;
+        }
+        offset
+    }
+}
+
 pub(crate) struct BytesWriter {
     #[cfg(CPython)]
     bytes: *mut crate::ffi::PyBytesObject,
@@ -211,29 +341,80 @@ impl BytesWriter {
         Ok(())
     }
 
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[inline(never)]
+    fn write_large_streaming_str(&mut self, value: &str) -> Result<(), SerializeError> {
+        let bytes = value.as_bytes();
+        self.resize(self.len + bytes.len() + 2 * MINIMUM_RESERVE)?;
+        unsafe {
+            self.buffer_ptr().write(b'"');
+        }
+        self.len += 1;
+
+        let mut offset = 0;
+        while offset < bytes.len() {
+            // Cover the entire remaining input before the SIMD copy, including
+            // bytes it may write beyond the first escape in a vector.
+            self.reserve(bytes.len() - offset + MINIMUM_RESERVE)?;
+            let copied = unsafe { copy_safe_run(self.buffer_ptr(), &bytes[offset..]) };
+            self.len += copied;
+            offset += copied;
+            if offset == bytes.len() {
+                break;
+            }
+
+            self.reserve(8 + MINIMUM_RESERVE)?;
+            let byte = bytes[offset];
+            if !needs_escape(byte) {
+                return Err(SerializeError::InvalidStr);
+            }
+            let Some(entry) = super::str::escape::QUOTE_TAB.get(byte as usize) else {
+                return Err(SerializeError::InvalidStr);
+            };
+            unsafe {
+                core::ptr::copy_nonoverlapping(entry.as_ptr(), self.buffer_ptr(), 8);
+            }
+            self.len += entry[7] as usize;
+            offset += 1;
+        }
+        self.reserve_minimum()?;
+        self.put_u8(b'"');
+        Ok(())
+    }
+
     #[inline(always)]
     pub fn write_escaped_str(&mut self, value: &str) -> Result<(), SerializeError> {
         let len = value.len();
         let max_escaped_reservation = len.saturating_mul(8).saturating_add(32);
-        // Check size and capacity first so most strings skip the escape scan.
         if len < 1024 * 1024
             || len <= self.cap
             || self.len.saturating_add(max_escaped_reservation) >= MAX_CAPACITY
-            || value.as_bytes().chunks(256).any(|block| {
-                // Check every byte in this block so the compiler can vectorize the scan.
+            || value.as_bytes()[..4096].iter().copied().any(needs_escape)
+        {
+            self.reserve(max_escaped_reservation)?;
+            self.len += super::format_escaped_str(self, value);
+            return Ok(());
+        }
+
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        {
+            self.write_large_streaming_str(value)
+        }
+
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        {
+            if value.as_bytes().chunks(256).any(|block| {
                 block.iter().copied().fold(false, |found, byte| {
                     found | (byte < 0x20) | (byte == b'"') | (byte == b'\\')
                 })
-            })
-        {
-            self.reserve(max_escaped_reservation)?;
-        } else {
-            // Allow space for quotes, the formatter's final vector store, and delimiters.
-            self.resize(self.len + len + 2 * MINIMUM_RESERVE)?;
+            }) {
+                self.reserve(max_escaped_reservation)?;
+            } else {
+                self.resize(self.len + len + 2 * MINIMUM_RESERVE)?;
+            }
+            self.len += super::format_escaped_str(self, value);
+            Ok(())
         }
-
-        self.len += super::format_escaped_str(self, value);
-        Ok(())
     }
 
     #[inline]

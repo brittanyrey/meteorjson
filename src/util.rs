@@ -40,7 +40,12 @@ macro_rules! str_from_slice {
 #[cfg(all(CPython, Py_3_13))]
 macro_rules! pydict_contains {
     ($obj1:expr, $obj2:expr) => {
-        unsafe { crate::ffi::PyDict_Contains(crate::ffi::PyType_GetDict($obj1), $obj2) == 1 }
+        unsafe {
+            let dict = crate::ffi::PyType_GetDict($obj1);
+            let contains = crate::ffi::PyDict_Contains(dict, $obj2) == 1;
+            crate::ffi::Py_DECREF(dict);
+            contains
+        }
     };
 }
 
@@ -49,11 +54,14 @@ macro_rules! pydict_contains {
     ($obj1:expr, $obj2:expr) => {
         unsafe {
             debug_assert!((*$obj2.cast::<crate::ffi::PyASCIIObject>()).hash != -1);
-            crate::ffi::_PyDict_Contains_KnownHash(
-                crate::ffi::PyType_GetDict($obj1),
+            let dict = crate::ffi::PyType_GetDict($obj1);
+            let contains = crate::ffi::_PyDict_Contains_KnownHash(
+                dict,
                 $obj2,
                 (*$obj2.cast::<crate::ffi::PyASCIIObject>()).hash,
-            ) == 1
+            ) == 1;
+            crate::ffi::Py_DECREF(dict);
+            contains
         }
     };
 }
