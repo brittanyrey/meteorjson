@@ -13,7 +13,7 @@ try:
 except ImportError:
     pd = None  # type: ignore
 
-from .util import needs_data, read_fixture_bytes
+from .util import IS_FREETHREADING, needs_data, read_fixture_bytes
 
 
 def test_fragment_type_stays_alive_after_exports_removed():
@@ -40,6 +40,26 @@ else:
         [sys.executable, "-c", script], capture_output=True, check=False
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_fragment_releases_contents():
+    contents = bytes(bytearray(b"123"))
+    refs = sys.getrefcount(contents)
+    fragment = meteorjson.Fragment(contents)
+    assert sys.getrefcount(contents) == refs + 1
+    del fragment
+    assert sys.getrefcount(contents) == refs
+
+
+@pytest.mark.skipif(
+    IS_FREETHREADING, reason="free-threaded builds count type references per thread"
+)
+def test_fragment_holds_its_type():
+    refs = sys.getrefcount(meteorjson.Fragment)
+    fragment = meteorjson.Fragment(b"1")
+    assert sys.getrefcount(meteorjson.Fragment) == refs + 1
+    del fragment
+    assert sys.getrefcount(meteorjson.Fragment) == refs
 
 
 class TestFragment:

@@ -204,6 +204,6 @@ jobs:
           assert all(meteorjson.loads(meteorjson.dumps(value)) == value for value in values)
           PY
 
-      - run: python -m pytest -q test/test_dataclass.py
+      - run: python -m pytest -q test/test_dataclass.py test/test_fragment.py
         env:
           PYTHONMALLOC: "debug"
