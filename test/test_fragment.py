@@ -42,13 +42,16 @@ else:
     assert result.returncode == 0, result.stderr
 
 
+# Reference counts are read outside assert statements: pytest's assertion
+# rewriting holds extra references to the operands on CPython < 3.14.
 def test_fragment_releases_contents():
     contents = bytes(bytearray(b"123"))
     refs = sys.getrefcount(contents)
     fragment = meteorjson.Fragment(contents)
-    assert sys.getrefcount(contents) == refs + 1
+    held = sys.getrefcount(contents)
     del fragment
-    assert sys.getrefcount(contents) == refs
+    released = sys.getrefcount(contents)
+    assert (held, released) == (refs + 1, refs)
 
 
 @pytest.mark.skipif(
@@ -57,9 +60,10 @@ def test_fragment_releases_contents():
 def test_fragment_holds_its_type():
     refs = sys.getrefcount(meteorjson.Fragment)
     fragment = meteorjson.Fragment(b"1")
-    assert sys.getrefcount(meteorjson.Fragment) == refs + 1
+    held = sys.getrefcount(meteorjson.Fragment)
     del fragment
-    assert sys.getrefcount(meteorjson.Fragment) == refs
+    released = sys.getrefcount(meteorjson.Fragment)
+    assert (held, released) == (refs + 1, refs)
 
 
 class TestFragment:
